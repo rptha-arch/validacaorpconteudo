@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Content Approval Hub</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #F5F0EB; font-family: ui-sans-serif, system-ui, sans-serif; }
+    select { -webkit-appearance: none; appearance: none; }
+    .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    iframe { border: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // ─── CONSTANTS ────────────────────────────────────────────────
+    const PROFILES = ["L.Concept", "Lili Liduário"];
+
+    const PROFILE_STYLE = {
+      "L.Concept":     { pill: "bg-amber-100 text-amber-800 border border-amber-200" },
+      "Lili Liduário": { pill: "bg-rose-100 text-rose-800 border border-rose-200" },
+    };
+
+    const STATUS = {
+      pendente:  { label: "Pendente",    cls: "bg-yellow-50 text-yellow-700 border border-yellow-200" },
+      aprovado:  { label: "Aprovado ✓",  cls: "bg-emerald-50 text-emerald-700 border border-emerald-200" },
+      reprovado: { label: "Reprovado ✕", cls: "bg-red-50 text-red-700 border border-red-200" },
+    };
+
+    const PRIORITY = {
+      alta:  { label: "Alta",  cls: "bg-red-50 text-red-700 border border-red-200" },
+      média: { label: "Média", cls: "bg-orange-50 text-orange-700 border border-orange-200" },
+      baixa: { label: "Baixa", cls: "bg-blue-50 text-blue-700 border border-blue-200" },
+    };
+
+    const TASK_STATUS = {
+      pendente:       { label: "Pendente",      cls: "bg-stone-100 text-stone-500 border border-stone-200" },
+      "em andamento": { label: "Em andamento",  cls: "bg-sky-50 text-sky-700 border border-sky-200" },
+      "concluído":    { label: "Concluído",     cls: "bg-emerald-50 text-emerald-700 border border-emerald-200" },
+    };
+
+    // ─── UTILS ────────────────────────────────────────────────────
+    const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+    // localStorage store (same async API for compatibility)
+    const store = {
+      get: async (k) => {
+        try { const v = localStorage.getItem(k); return v ? { value: v } : null; }
+        catch { return null; }
+      },
+      set: async (k, v) => {
+        try { localStorage.setItem(k, v); return true; }
+        catch (e) {
+          if (e.name === "QuotaExceededError") alert("Armazenamento cheio. Exclua alguns conteúdos antigos.");
+          return null;
+        }
+      },
+      del: async (k) => { try { localStorage.removeItem(k); return true; } catch { return null; } },
+    };
+
+    // Extrai FILE_ID de qualquer formato de link do Drive
+    function extractDriveId(url) {
+      if (!url) return null;
+      url = url.trim();
+      const m = url.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      return m ? m[1] : null;
+    }
+
+    const thumbUrl = (id) => `https://drive.google.com/thumbnail?id=${id}&sz=w600`;
+    const embedUrl = (id) => `https://drive.google.com/file/d/${id}/preview`;
+
+    // ─── DRIVE THUMBNAIL ──────────────────────────────────────────
+    function DriveThumbnail({ fileId, className, onClick }) {
+      const [err, setErr] = useState(false);
+      if (!fileId) return null;
+      if (err) return (
+        <div className={`${className} rounded-xl bg-stone-100 flex flex-col items-center justify-center gap-1 cursor-pointer`} onClick={onClick}>
+          <span className="text-2xl">🔗</span>
+          <span className="text-xs text-stone-400 text-center px-2">Clique para ver</span>
+        </div>
+      );
+      return (
+        <img
+          src={thumbUrl(fileId)} alt=""
+          className={`${className} rounded-xl object-cover cursor-pointer`}
+          onClick={onClick}
+          onError={() => setErr(true)}
+        />
+      );
+    }
+
+    // ─── DRIVE EMBED ──────────────────────────────────────────────
+    function DriveEmbed({ fileId, className }) {
+      if (!fileId) return null;
+      return (
+        <iframe
+          src={embedUrl(fileId)}
+          className={`${className} rounded-xl`}
+          allow="autoplay"
+          allowFullScreen
+          title="Drive media"
+        />
+      );
+    }
+
+    // ─── MODAL SHELL ──────────────────────────────────────────────
+    function Modal({ title, onClose, children }) {
+      return (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center"
+          style={{ background: "rgba(28,24,20,0.6)", backdropFilter: "blur(4px)" }}
+          onClick={onClose}
+        >
+          <div
+            className="bg-white w-full max-w-lg rounded-t-3xl overflow-y-auto p-6 pb-10"
+            style={{ maxHeight: "92vh" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-5">
+              <h2 className="font-bold text-stone-800 text-lg tracking-tight">{title}</h2>
+              <button onClick={onClose} className="w-8 h-8 rounded-full bg-stone-100 flex items-center justify-center text-stone-400 hover:text-stone-700 text-xl leading-none">×</button>
+            </div>
+            {children}
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PILL SELECT ──────────────────────────────────────────────
+    function PillSelect({ value, onChange, options, disabled }) {
+      const opt = options[value];
+      return (
+        <select
+          value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}
+          className={`text-xs px-2.5 py-1 rounded-full font-medium border outline-none ${opt?.cls} ${disabled ? "opacity-80" : "cursor-pointer"}`}
+        >
+          {Object.entries(options).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
+      );
+    }
+
+    // ─── CONTENT CARD ─────────────────────────────────────────────
+    function ContentCard({ item, role, onStatusChange, onComment, onDelete, onOpenCarousel }) {
+      const st = STATUS[item.status] || STATUS.pendente;
+      const ps = PROFILE_STYLE[item.profile] || {};
+      const files = item.driveIds || [];
+
+      return (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 hover:shadow-md transition-shadow">
+          {/* header */}
+          <div className="flex items-start justify-between mb-3 gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${ps.pill}`}>{item.profile}</span>
+              <span className="text-xs text-stone-400">
+                {item.type === "semana" ? "📅 Semana" : "📦 Gaveta"}
+                {item.date ? ` · ${item.date}` : ""}
+              </span>
+            </div>
+            <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full flex-shrink-0 ${st.cls}`}>{st.label}</span>
+          </div>
+
+          {/* caption */}
+          {item.caption && <p className="text-sm text-stone-600 mb-3 leading-relaxed">{item.caption}</p>}
+
+          {/* thumbnail */}
+          {files.length > 0 && (
+            <div className="mb-3 relative inline-block cursor-pointer" onClick={() => onOpenCarousel(0)}>
+              <DriveThumbnail fileId={files[0]} className="w-28 h-28" onClick={() => onOpenCarousel(0)} />
+              {files.length > 1 && (
+                <div className="absolute bottom-1.5 right-1.5 bg-black bg-opacity-60 text-white text-xs px-2 py-0.5 rounded-full">
+                  +{files.length - 1} 📷
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* latest comment */}
+          {item.comments?.length > 0 && (
+            <div className="mb-3 bg-stone-50 rounded-xl p-3 border border-stone-100">
+              <p className="text-xs text-stone-400 mb-1">💬 {item.comments.length} comentário{item.comments.length > 1 ? "s" : ""}</p>
+              <p className="text-xs text-stone-500 italic line-clamp-2">"{item.comments[item.comments.length - 1].text}"</p>
+            </div>
+          )}
+
+          {/* actions */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => onStatusChange(item.status === "aprovado" ? "pendente" : "aprovado")}
+              className={`text-xs px-3 py-1.5 rounded-full font-semibold transition-all ${item.status === "aprovado" ? "bg-emerald-500 text-white shadow-sm" : "bg-emerald-50 text-emerald-700 border border-emerald-200"}`}
+            >✓ Aprovar</button>
+
+            <button
+              onClick={() => onStatusChange(item.status === "reprovado" ? "pendente" : "reprovado")}
+              className={`text-xs px-3 py-1.5 rounded-full font-semibold transition-all ${item.status === "reprovado" ? "bg-red-500 text-white shadow-sm" : "bg-red-50 text-red-700 border border-red-200"}`}
+            >✕ Reprovar</button>
+
+            <button onClick={onComment} className="text-xs px-3 py-1.5 rounded-full border border-stone-200 text-stone-500 hover:bg-stone-50">
+              💬 Comentar
+            </button>
+
+            {role === "gestora" && (
+              <button onClick={onDelete} className="ml-auto p-1.5 text-stone-300 hover:text-red-500 transition-colors">🗑️</button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ─── ACTIVITY CARD ────────────────────────────────────────────
+    function ActivityCard({ activity, role, onPriorityChange, onStatusChange, onEdit, onDelete }) {
+      const ps = PROFILE_STYLE[activity.profile] || {};
+      return (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-3 hover:shadow-md transition-shadow">
+          <div className="flex items-start justify-between mb-2 gap-2">
+            <div className="flex-1">
+              <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${ps.pill}`}>{activity.profile}</span>
+              <p className="font-semibold text-stone-800 mt-1.5 text-sm">{activity.title}</p>
+              {activity.description && <p className="text-xs text-stone-400 mt-0.5 leading-relaxed">{activity.description}</p>}
+            </div>
+            {role === "gestora" && (
+              <div className="flex gap-2 flex-shrink-0">
+                <button onClick={onEdit}   className="text-stone-300 hover:text-stone-500 transition-colors">✏️</button>
+                <button onClick={onDelete} className="text-stone-300 hover:text-red-500 transition-colors">🗑️</button>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-3 mt-3 items-center">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-stone-400">Prioridade</span>
+              <PillSelect value={activity.priority || "baixa"} onChange={onPriorityChange} options={PRIORITY} />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-stone-400">Status</span>
+              <PillSelect value={activity.status || "pendente"} onChange={onStatusChange} options={TASK_STATUS} disabled={role !== "gestora"} />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── DRIVE LINKS INPUT ────────────────────────────────────────
+    function DriveLinksInput({ links, onChange }) {
+      const [inputVal, setInputVal] = useState("");
+      const inputRef = useRef();
+
+      const addLink = () => {
+        const id = extractDriveId(inputVal);
+        if (!id) { alert("Link inválido. Cole um link de compartilhamento do Google Drive."); return; }
+        if (links.includes(id)) { alert("Esse arquivo já foi adicionado."); return; }
+        onChange([...links, id]);
+        setInputVal("");
+        inputRef.current?.focus();
+      };
+
+      return (
+        <div>
+          <div className="bg-blue-50 border border-blue-100 rounded-xl px-3 py-2.5 mb-3 flex gap-2 items-start">
+            <span className="text-sm mt-0.5">ℹ️</span>
+            <p className="text-xs text-blue-600 leading-relaxed">
+              Os arquivos devem estar com acesso <strong>"Qualquer pessoa com o link"</strong> no Google Drive.
+            </p>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              ref={inputRef}
+              type="text" value={inputVal}
+              onChange={(e) => setInputVal(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addLink()}
+              placeholder="Cole o link do Drive aqui..."
+              className="flex-1 border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none bg-stone-50"
+            />
+            <button onClick={addLink} className="bg-stone-800 text-white px-4 rounded-xl text-sm font-medium hover:bg-stone-700">Adicionar</button>
+          </div>
+
+          {links.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {links.map((id, i) => (
+                <div key={id} className="relative group">
+                  <DriveThumbnail fileId={id} className="w-16 h-16" />
+                  <button
+                    onClick={() => onChange(links.filter((_, idx) => idx !== i))}
+                    className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  >×</button>
+                  <div className="absolute bottom-0 left-0 right-0 bg-black bg-opacity-50 text-white text-center text-xs py-0.5 rounded-b-xl opacity-0 group-hover:opacity-100 transition-opacity">#{i+1}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─── ADD CONTENT MODAL ────────────────────────────────────────
+    function AddContentModal({ onClose, onAdd }) {
+      const [profile, setProfile] = useState("L.Concept");
+      const [type,    setType]    = useState("semana");
+      const [date,    setDate]    = useState(new Date().toISOString().slice(0, 10));
+      const [caption, setCaption] = useState("");
+      const [links,   setLinks]   = useState([]);
+
+      const handleSave = () => {
+        if (!links.length) { alert("Adicione pelo menos um link do Drive."); return; }
+        onAdd({ profile, type, date, caption, driveIds: links });
+      };
+
+      const BtnRow = ({ label, value, set, opts }) => (
+        <div>
+          <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">{label}</p>
+          <div className="flex gap-2 flex-wrap">
+            {opts.map(([v, l]) => (
+              <button key={v} onClick={() => set(v)}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${value === v ? "bg-stone-800 text-white shadow-sm" : "bg-stone-100 text-stone-600 hover:bg-stone-200"}`}
+              >{l}</button>
+            ))}
+          </div>
+        </div>
+      );
+
+      return (
+        <Modal title="Novo Conteúdo" onClose={onClose}>
+          <div className="space-y-5">
+            <BtnRow label="Perfil" value={profile} set={setProfile} opts={PROFILES.map((p) => [p, p])} />
+            <BtnRow label="Tipo"   value={type}    set={setType}    opts={[["semana","📅 Semana"],["gaveta","📦 Gaveta"]]} />
+
+            {type === "semana" && (
+              <div>
+                <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Data do post</p>
+                <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+                  className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none bg-stone-50"
+                />
+              </div>
+            )}
+
+            <div>
+              <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Legenda / Contexto</p>
+              <textarea value={caption} onChange={(e) => setCaption(e.target.value)} rows={2}
+                placeholder="Legenda do post, instrução ou observação..."
+                className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none resize-none bg-stone-50"
+              />
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Mídias (links do Drive)</p>
+              <DriveLinksInput links={links} onChange={setLinks} />
+            </div>
+
+            <button onClick={handleSave}
+              className="w-full bg-stone-800 text-white py-3.5 rounded-2xl font-semibold text-sm hover:bg-stone-700 transition-colors"
+            >Salvar Conteúdo</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── ADD/EDIT ACTIVITY MODAL ──────────────────────────────────
+    function AddActivityModal({ initial, onClose, onAdd }) {
+      const [profile,     setProfile]     = useState(initial?.profile     || "L.Concept");
+      const [title,       setTitle]       = useState(initial?.title       || "");
+      const [description, setDescription] = useState(initial?.description || "");
+      const [priority,    setPriority]    = useState(initial?.priority    || "média");
+      const [status,      setStatus]      = useState(initial?.status      || "pendente");
+
+      const save = () => {
+        if (!title.trim()) { alert("Adicione um título."); return; }
+        onAdd({ profile, title: title.trim(), description: description.trim(), priority, status });
+      };
+
+      const BtnRow = ({ label, value, set, opts }) => (
+        <div>
+          <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">{label}</p>
+          <div className="flex gap-2 flex-wrap">
+            {opts.map(([v, l]) => (
+              <button key={v} onClick={() => set(v)}
+                className={`px-3 py-1.5 rounded-xl text-sm font-medium transition-all ${value === v ? "bg-stone-800 text-white shadow-sm" : "bg-stone-100 text-stone-600 hover:bg-stone-200"}`}
+              >{l}</button>
+            ))}
+          </div>
+        </div>
+      );
+
+      return (
+        <Modal title={initial ? "Editar Atividade" : "Nova Atividade"} onClose={onClose}>
+          <div className="space-y-5">
+            <BtnRow label="Perfil" value={profile} set={setProfile} opts={PROFILES.map((p) => [p, p])} />
+            <div>
+              <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Título</p>
+              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)}
+                placeholder="Ex: Criar reels para lançamento..."
+                className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none bg-stone-50"
+              />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-2">Descrição <span className="normal-case font-normal">(opcional)</span></p>
+              <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2}
+                placeholder="Detalhes adicionais..."
+                className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none resize-none bg-stone-50"
+              />
+            </div>
+            <BtnRow label="Prioridade" value={priority} set={setPriority} opts={[["baixa","🔵 Baixa"],["média","🟠 Média"],["alta","🔴 Alta"]]} />
+            <BtnRow label="Status"     value={status}   set={setStatus}   opts={[["pendente","Pendente"],["em andamento","Em andamento"],["concluído","Concluído"]]} />
+            <button onClick={save} className="w-full bg-stone-800 text-white py-3.5 rounded-2xl font-semibold text-sm hover:bg-stone-700">
+              {initial ? "Salvar alterações" : "Adicionar atividade"}
+            </button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── COMMENT MODAL ────────────────────────────────────────────
+    function CommentModal({ item, role, onClose, onAddComment }) {
+      const [text,      setText]      = useState("");
+      const [localItem, setLocalItem] = useState(item);
+      useEffect(() => { setLocalItem(item); }, [item]);
+
+      const send = async () => {
+        if (!text.trim()) return;
+        const c = { text: text.trim(), author: role === "gestora" ? "Gestora" : "Cliente", date: new Date().toISOString() };
+        setLocalItem((prev) => ({ ...prev, comments: [...(prev.comments || []), c] }));
+        await onAddComment(text.trim());
+        setText("");
+      };
+
+      return (
+        <Modal title="Comentários" onClose={onClose}>
+          <div className="space-y-2.5 overflow-y-auto mb-4 pr-1" style={{ maxHeight: "16rem" }}>
+            {!localItem.comments?.length
+              ? <p className="text-stone-300 text-sm text-center py-10">Nenhum comentário ainda.</p>
+              : localItem.comments.map((c, i) => (
+                  <div key={i} className="bg-stone-50 rounded-xl p-3 border border-stone-100">
+                    <div className="flex justify-between items-center mb-1">
+                      <span className={`text-xs font-semibold ${c.author === "Gestora" ? "text-amber-700" : "text-rose-600"}`}>{c.author}</span>
+                      <span className="text-xs text-stone-300">{new Date(c.date).toLocaleDateString("pt-BR")}</span>
+                    </div>
+                    <p className="text-sm text-stone-600 leading-relaxed">{c.text}</p>
+                  </div>
+                ))
+            }
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text" value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && send()}
+              placeholder={`${role === "gestora" ? "Gestora" : "Cliente"}: escreva um comentário...`}
+              className="flex-1 border border-stone-200 rounded-xl px-3 py-2.5 text-sm outline-none bg-stone-50"
+            />
+            <button onClick={send} className="bg-stone-800 text-white px-4 rounded-xl text-sm font-medium hover:bg-stone-700">Enviar</button>
+          </div>
+        </Modal>
+      );
+    }
+
+    // ─── CAROUSEL MODAL ───────────────────────────────────────────
+    function CarouselModal({ item, initialIndex, onClose }) {
+      const [idx, setIdx] = useState(initialIndex);
+      const files = item.driveIds || [];
+
+      return (
+        <div
+          className="fixed inset-0 z-50 flex flex-col"
+          style={{ background: "rgba(10,8,6,0.97)" }}
+          onClick={onClose}
+        >
+          <div className="flex justify-between items-center px-5 py-4 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <p className="text-white font-medium text-sm" style={{ opacity: 0.8 }}>{item.profile}</p>
+              {item.caption && <p className="text-xs mt-0.5" style={{ color: "rgba(255,255,255,0.4)", maxWidth: "18rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.caption}</p>}
+            </div>
+            <div className="flex items-center gap-3">
+              {files.length > 1 && <span className="text-sm" style={{ color: "rgba(255,255,255,0.4)" }}>{idx + 1} / {files.length}</span>}
+              <button onClick={onClose} className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xl hover:bg-white hover:bg-opacity-20" style={{ background: "rgba(255,255,255,0.1)" }}>×</button>
+            </div>
+          </div>
+
+          <div className="flex-1 px-4 pb-2 min-h-0" onClick={(e) => e.stopPropagation()}>
+            <DriveEmbed fileId={files[idx]} className="w-full h-full" />
+          </div>
+
+          {files.length > 1 && (
+            <div className="flex justify-center items-center gap-6 py-4 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+              <button onClick={() => setIdx((i) => Math.max(0, i - 1))} disabled={idx === 0}
+                className="text-white text-2xl w-10 h-10 flex items-center justify-center rounded-full hover:bg-white hover:bg-opacity-10 disabled:opacity-20">←</button>
+              <div className="flex gap-1.5">
+                {files.map((_, i) => (
+                  <button key={i} onClick={() => setIdx(i)}
+                    className="rounded-full transition-all"
+                    style={{ background: i === idx ? "white" : "rgba(255,255,255,0.3)", width: i === idx ? "1rem" : "0.5rem", height: "0.5rem" }}
+                  />
+                ))}
+              </div>
+              <button onClick={() => setIdx((i) => Math.min(files.length - 1, i + 1))} disabled={idx === files.length - 1}
+                className="text-white text-2xl w-10 h-10 flex items-center justify-center rounded-full hover:bg-white hover:bg-opacity-10 disabled:opacity-20">→</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─── EMPTY STATE ──────────────────────────────────────────────
+    function Empty({ emoji, text, sub }) {
+      return (
+        <div className="bg-white rounded-2xl p-10 text-center border border-stone-100">
+          <p className="text-3xl mb-2">{emoji}</p>
+          <p className="text-stone-400 text-sm">{text}</p>
+          {sub && <p className="text-stone-300 text-xs mt-1">{sub}</p>}
+        </div>
+      );
+    }
+
+    // ─── MAIN APP ─────────────────────────────────────────────────
+    function App() {
+      const [role,          setRole]          = useState("gestora");
+      const [activeProfile, setActiveProfile] = useState("todos");
+      const [activeFilter,  setActiveFilter]  = useState("Todos");
+      const [contents,      setContents]      = useState([]);
+      const [activities,    setActivities]    = useState([]);
+      const [loading,       setLoading]       = useState(true);
+
+      const [showAddContent,  setShowAddContent]  = useState(false);
+      const [showAddActivity, setShowAddActivity] = useState(false);
+      const [editActivity,    setEditActivity]    = useState(null);
+      const [commentModal,    setCommentModal]    = useState(null);
+      const [carouselModal,   setCarouselModal]   = useState(null);
+
+      useEffect(() => {
+        (async () => {
+          setLoading(true);
+          const cr = await store.get("hub_contents");
+          if (cr) setContents(JSON.parse(cr.value));
+          const ar = await store.get("hub_activities");
+          if (ar) setActivities(JSON.parse(ar.value));
+          setLoading(false);
+        })();
+      }, []);
+
+      const persistContents   = async (c) => { setContents(c);   await store.set("hub_contents",   JSON.stringify(c)); };
+      const persistActivities = async (a) => { setActivities(a); await store.set("hub_activities", JSON.stringify(a)); };
+
+      const handleAddContent = async ({ profile, type, date, caption, driveIds }) => {
+        await persistContents([...contents, {
+          id: uid(), profile, type, date, caption, driveIds,
+          status: "pendente", comments: [],
+          createdAt: new Date().toISOString(),
+        }]);
+      };
+
+      const handleDeleteContent = async (item) => {
+        if (!confirm("Excluir este conteúdo?")) return;
+        await persistContents(contents.filter((c) => c.id !== item.id));
+      };
+
+      const handleStatusChange = async (id, status) =>
+        persistContents(contents.map((c) => c.id === id ? { ...c, status } : c));
+
+      const handleAddComment = async (id, text) => {
+        const comment = { text, author: role === "gestora" ? "Gestora" : "Cliente", date: new Date().toISOString() };
+        const updated = contents.map((c) => c.id === id ? { ...c, comments: [...(c.comments || []), comment] } : c);
+        await persistContents(updated);
+        setCommentModal(updated.find((c) => c.id === id) || null);
+      };
+
+      const visibleContents = contents.filter((c) => {
+        if (activeProfile !== "todos" && c.profile !== activeProfile) return false;
+        if (activeFilter === "Semana")     return c.type === "semana";
+        if (activeFilter === "Gaveta")     return c.type === "gaveta";
+        if (activeFilter === "Atividades") return false;
+        return true;
+      });
+
+      const visibleActivities = activities.filter((a) =>
+        activeProfile === "todos" || a.profile === activeProfile
+      );
+
+      const showContent    = activeFilter !== "Atividades";
+      const showActivities = activeFilter === "Todos" || activeFilter === "Atividades";
+
+      const countFor = (f) => {
+        const profFilter = (x) => activeProfile === "todos" || x.profile === activeProfile;
+        if (f === "Semana")     return contents.filter((c) => c.type === "semana" && profFilter(c)).length;
+        if (f === "Gaveta")     return contents.filter((c) => c.type === "gaveta" && profFilter(c)).length;
+        if (f === "Atividades") return visibleActivities.length;
+        return contents.filter(profFilter).length;
+      };
+
+      if (loading) return (
+        <div className="min-h-screen flex items-center justify-center" style={{ background: "#F5F0EB" }}>
+          <div className="text-center">
+            <p className="text-4xl mb-3">✨</p>
+            <p className="text-stone-400 text-sm">Carregando hub...</p>
+          </div>
+        </div>
+      );
+
+      return (
+        <div className="min-h-screen" style={{ background: "#F5F0EB" }}>
+
+          {/* HEADER */}
+          <div className="bg-white shadow-sm" style={{ position: "sticky", top: 0, zIndex: 30 }}>
+            <div className="px-4 pt-4 pb-0">
+              <div className="flex items-start justify-between mb-3 gap-2">
+                <div>
+                  <h1 className="text-xl font-bold text-stone-800 tracking-tight">Content Approval Hub</h1>
+                  <p className="text-xs text-stone-400 mt-0.5">Validação de conteúdos Instagram</p>
+                </div>
+                <div className="flex flex-col items-end gap-2">
+                  <div className="flex bg-stone-100 rounded-full p-0.5">
+                    {[["gestora","Gestora"],["cliente","Cliente"]].map(([r,l]) => (
+                      <button key={r} onClick={() => setRole(r)}
+                        className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${role === r ? "bg-stone-800 text-white shadow-sm" : "text-stone-400"}`}
+                      >{l}</button>
+                    ))}
+                  </div>
+                  {role === "gestora" && (
+                    <button onClick={() => setShowAddContent(true)}
+                      className="flex items-center gap-1.5 bg-stone-800 text-white text-xs px-3 py-1.5 rounded-xl font-medium hover:bg-stone-700 transition-colors"
+                    ><span className="text-base leading-none">+</span> Novo Conteúdo</button>
+                  )}
+                </div>
+              </div>
+
+              {/* profile tabs */}
+              <div className="flex gap-5 border-b border-stone-100">
+                {[["todos","Todos"], ...PROFILES.map((p) => [p, p])].map(([val, label]) => {
+                  const isActive = activeProfile === val;
+                  const ac = val === "L.Concept" ? "border-amber-600 text-amber-700" : val === "Lili Liduário" ? "border-rose-500 text-rose-700" : "border-stone-700 text-stone-800";
+                  return (
+                    <button key={val} onClick={() => setActiveProfile(val)}
+                      className={`pb-2.5 text-sm font-medium border-b-2 transition-all whitespace-nowrap ${isActive ? ac : "border-transparent text-stone-400"}`}
+                    >{label}</button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* FILTER PILLS */}
+          <div className="flex gap-2 px-4 py-3 overflow-x-auto">
+            {[["Todos",""],["Semana","📅 "],["Gaveta","📦 "],["Atividades","🔧 "]].map(([f, icon]) => {
+              const n = countFor(f);
+              return (
+                <button key={f} onClick={() => setActiveFilter(f)}
+                  className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-1.5 rounded-full text-sm font-medium transition-all ${activeFilter === f ? "bg-stone-800 text-white shadow-sm" : "bg-white text-stone-600 border border-stone-200"}`}
+                >
+                  <span>{icon}{f}</span>
+                  {n > 0 && (
+                    <span className={`text-xs rounded-full px-1.5 font-bold leading-none py-0.5 ${activeFilter === f ? "text-white bg-white bg-opacity-20" : "bg-stone-100 text-stone-500"}`}>{n}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* CONTENT */}
+          <div className="px-4 pb-16 space-y-3">
+            {showContent && (
+              visibleContents.length === 0
+                ? <Empty emoji="📭" text="Nenhum conteúdo aqui." sub={role === "gestora" ? 'Clique em "+ Novo Conteúdo" para adicionar.' : undefined} />
+                : visibleContents.map((item) => (
+                    <ContentCard key={item.id} item={item} role={role}
+                      onStatusChange={(s) => handleStatusChange(item.id, s)}
+                      onComment={() => setCommentModal(item)}
+                      onDelete={() => handleDeleteContent(item)}
+                      onOpenCarousel={(i) => setCarouselModal({ item, index: i })}
+                    />
+                  ))
+            )}
+
+            {showActivities && (
+              <div>
+                <div className="flex items-center justify-between py-2">
+                  <p className="font-semibold text-stone-600 text-sm">🔧 Atividades</p>
+                  {role === "gestora" && (
+                    <button onClick={() => setShowAddActivity(true)}
+                      className="text-xs bg-stone-800 text-white px-3 py-1 rounded-xl hover:bg-stone-700 transition-colors"
+                    >+ Adicionar</button>
+                  )}
+                </div>
+                {visibleActivities.length === 0
+                  ? <Empty emoji="📋" text="Nenhuma atividade ainda." sub={role === "gestora" ? 'Clique em "+ Adicionar" para criar.' : undefined} />
+                  : visibleActivities.map((act) => (
+                      <ActivityCard key={act.id} activity={act} role={role}
+                        onPriorityChange={(p) => persistActivities(activities.map((a) => a.id === act.id ? { ...a, priority: p } : a))}
+                        onStatusChange={(s)  => persistActivities(activities.map((a) => a.id === act.id ? { ...a, status: s }   : a))}
+                        onEdit={() => setEditActivity(act)}
+                        onDelete={async () => { if (!confirm("Excluir atividade?")) return; await persistActivities(activities.filter((a) => a.id !== act.id)); }}
+                      />
+                    ))
+                }
+              </div>
+            )}
+          </div>
+
+          {/* MODALS */}
+          {showAddContent && (
+            <AddContentModal onClose={() => setShowAddContent(false)} onAdd={async (data) => { await handleAddContent(data); setShowAddContent(false); }} />
+          )}
+          {showAddActivity && (
+            <AddActivityModal onClose={() => setShowAddActivity(false)} onAdd={async (data) => {
+              await persistActivities([...activities, { id: uid(), ...data, createdAt: new Date().toISOString() }]);
+              setShowAddActivity(false);
+            }} />
+          )}
+          {editActivity && (
+            <AddActivityModal initial={editActivity} onClose={() => setEditActivity(null)} onAdd={async (data) => {
+              await persistActivities(activities.map((a) => a.id === editActivity.id ? { ...a, ...data } : a));
+              setEditActivity(null);
+            }} />
+          )}
+          {commentModal && (
+            <CommentModal item={commentModal} role={role} onClose={() => setCommentModal(null)}
+              onAddComment={(text) => handleAddComment(commentModal.id, text)}
+            />
+          )}
+          {carouselModal && (
+            <CarouselModal item={carouselModal.item} initialIndex={carouselModal.index} onClose={() => setCarouselModal(null)} />
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
